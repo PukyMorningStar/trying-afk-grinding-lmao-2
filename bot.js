@@ -2,9 +2,9 @@ const mineflayer = require('mineflayer')
 const express = require('express')
 
 const SECRET = process.env.SECRET || 'change-me'
-const HOST = process.env.MC_HOST || 'rizzmines.minehut.gg'
+const HOST = process.env.MC_HOST || 'your.server.address'
 const PORT_MC = parseInt(process.env.MC_PORT || '25565')
-const EMAIL = process.env.MC_EMAIL || 'luckypukys1@gmail.com'
+const EMAIL = process.env.MC_EMAIL || 'you@example.com'
 
 let bot = null
 let wanted = true
