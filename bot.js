@@ -393,6 +393,37 @@ async function peekShulkerFromInventory(invIndex) {
   })
 }
 
+async function peekShulkerInVault(n, slot) {
+  return queueVaultOp(async () => {
+    const vaultWin = await openVaultWindow(n)
+    let shulkerWin
+    try {
+      shulkerWin = await new Promise((resolve, reject) => {
+        let done = false
+        const onOpen = (w) => { if (done) return; done = true; clearTimeout(timer); resolve(w) }
+        bot.once('windowOpen', onOpen)
+        const timer = setTimeout(() => {
+          if (done) return
+          done = true
+          bot.removeListener('windowOpen', onOpen)
+          reject(new Error('Nothing opened for this shulker inside the vault'))
+        }, 5000)
+        try {
+          const p = bot.clickWindow(slot, 1, 0)
+          if (p && typeof p.catch === 'function') p.catch(() => {})
+        } catch (e) {}
+      })
+    } catch (e) {
+      await closeVaultWindow(vaultWin)
+      throw e
+    }
+    const items = readVaultItems(shulkerWin)
+    await closeVaultWindow(shulkerWin)
+    try { await closeVaultWindow(vaultWin) } catch (e) {}
+    return items
+  })
+}
+
 const app = express()
 const auth = (req, res, fn) => req.query.key === SECRET ? fn() : res.sendStatus(403)
 
@@ -510,14 +541,16 @@ app.get('/shulker', (req, res) => auth(req, res, async () => {
   if (loc.startsWith('inv:')) {
     try { liveItems = await peekShulkerFromInventory(parseInt(loc.slice(4))) }
     catch (e) { liveError = e.message }
+  } else if (loc.startsWith('vault:')) {
+    const parts = loc.split(':')
+    try { liveItems = await peekShulkerInVault(parseInt(parts[1]), parseInt(parts[2])) }
+    catch (e) { liveError = e.message }
   }
 
   let body
   if (liveItems) {
     const cells = liveItems.map(x => cell(x.item)).join('')
     body = cells ? `<div class="grid" style="grid-template-columns:repeat(9,72px)">${cells}</div>` : '<p>Empty.</p>'
-  } else if (loc.startsWith('vault:')) {
-    body = '<p>This shulker is inside a vault, and peeking there is not supported yet (only shulkers in your main inventory can be opened). Take it out first, then peek it.</p>'
   } else {
     const entries = containerEntries(it)
     if (!entries) {
