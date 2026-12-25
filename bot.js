@@ -215,7 +215,7 @@ function iconHtml(it) {
   return '<div class="noimg">?</div>'
 }
 
-function cell(it, actionLink, actionLabel, peekLink) {
+function cell(it, actionLink, actionLabel, peekLink, peekLabel) {
   if (!it) return '<div class="slot empty"></div>'
   const nm = nameOf(it)
   const tr = trimOf(it)
@@ -227,7 +227,7 @@ function cell(it, actionLink, actionLabel, peekLink) {
          (tr ? `<span class="t"><i style="background:${tr.color}"></i>${esc(tr.text)}</span>` : '')
   const mini = []
   if (actionLink) mini.push(`<a class="mini" href="${actionLink}">${actionLabel || 'Take'}</a>`)
-  if (peekLink) mini.push(`<a class="mini" href="${peekLink}">Peek</a>`)
+  if (peekLink) mini.push(`<a class="mini" href="${peekLink}">${peekLabel || 'Peek'}</a>`)
   const minibar = mini.length ? `<div class="links">${mini.join('')}</div>` : ''
   return `<div class="slot" title="${esc(nm)}">${inner}${minibar}</div>`
 }
@@ -237,8 +237,8 @@ function section(title, slots, cols) {
   return `<h3>${title}</h3><div class="grid" style="grid-template-columns:repeat(${cols},72px)">` +
          slots.map(i => {
            const it = s[i]
-           const peek = it && isShulker(it) ? `/shulker?loc=inv:${i}&key=${esc(SECRET)}` : null
-           return cell(it, null, null, peek)
+           const peek = it && isShulker(it) ? `/shulkerbox?loc=inv:${i}&key=${esc(SECRET)}` : null
+           return cell(it, null, null, peek, 'Open')
          }).join('') + '</div>'
 }
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i)
@@ -393,37 +393,6 @@ async function peekShulkerFromInventory(invIndex) {
   })
 }
 
-async function peekShulkerInVault(n, slot) {
-  return queueVaultOp(async () => {
-    const vaultWin = await openVaultWindow(n)
-    let shulkerWin
-    try {
-      shulkerWin = await new Promise((resolve, reject) => {
-        let done = false
-        const onOpen = (w) => { if (done) return; done = true; clearTimeout(timer); resolve(w) }
-        bot.once('windowOpen', onOpen)
-        const timer = setTimeout(() => {
-          if (done) return
-          done = true
-          bot.removeListener('windowOpen', onOpen)
-          reject(new Error('Nothing opened for this shulker inside the vault'))
-        }, 5000)
-        try {
-          const p = bot.clickWindow(slot, 1, 0)
-          if (p && typeof p.catch === 'function') p.catch(() => {})
-        } catch (e) {}
-      })
-    } catch (e) {
-      await closeVaultWindow(vaultWin)
-      throw e
-    }
-    const items = readVaultItems(shulkerWin)
-    await closeVaultWindow(shulkerWin)
-    try { await closeVaultWindow(vaultWin) } catch (e) {}
-    return items
-  })
-}
-
 const app = express()
 const auth = (req, res, fn) => req.query.key === SECRET ? fn() : res.sendStatus(403)
 
@@ -496,8 +465,8 @@ app.get('/vault', (req, res) => auth(req, res, async () => {
   const invCells = [...range(9, 35), ...range(36, 44)].map(idx => {
     const it = bot.inventory.slots[idx]
     if (!it) return cell(null)
-    const peek = isShulker(it) ? `/shulker?loc=inv:${idx}&key=${esc(SECRET)}` : null
-    return cell(it, `/vault/put?n=${n}&slot=${idx}&key=${esc(SECRET)}`, 'Put', peek)
+    const peek = isShulker(it) ? `/shulkerbox?loc=inv:${idx}&key=${esc(SECRET)}` : null
+    return cell(it, `/vault/put?n=${n}&slot=${idx}&key=${esc(SECRET)}`, 'Put', peek, 'Open')
   }).join('')
   res.send(`<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Vault ${n}</title>${PAGE_STYLE}</head>
@@ -541,16 +510,14 @@ app.get('/shulker', (req, res) => auth(req, res, async () => {
   if (loc.startsWith('inv:')) {
     try { liveItems = await peekShulkerFromInventory(parseInt(loc.slice(4))) }
     catch (e) { liveError = e.message }
-  } else if (loc.startsWith('vault:')) {
-    const parts = loc.split(':')
-    try { liveItems = await peekShulkerInVault(parseInt(parts[1]), parseInt(parts[2])) }
-    catch (e) { liveError = e.message }
   }
 
   let body
   if (liveItems) {
     const cells = liveItems.map(x => cell(x.item)).join('')
     body = cells ? `<div class="grid" style="grid-template-columns:repeat(9,72px)">${cells}</div>` : '<p>Empty.</p>'
+  } else if (loc.startsWith('vault:')) {
+    body = '<p>Shulker boxes inside a vault can\'t be opened directly, since the right-click trick only works on items in your own inventory. Take it out into your inventory first (use Take above), then open it from there.</p>'
   } else {
     const entries = containerEntries(it)
     if (!entries) {
@@ -572,6 +539,79 @@ app.get('/shulker', (req, res) => auth(req, res, async () => {
 <body><h2>Shulker contents (${esc(nameOf(it))})</h2>
 <p><a class="btn" href="javascript:history.back()">Back</a></p>
 ${body}</body></html>`)
+}))
+
+app.get('/shulkerbox', (req, res) => auth(req, res, async () => {
+  const loc = req.query.loc || ''
+  if (!loc.startsWith('inv:')) return res.send('This only works for a shulker in your main inventory. <a href="javascript:history.back()">Back</a>')
+  if (!online || !bot) return res.send('Bot is offline.')
+  const invIndex = parseInt(loc.slice(4))
+  const boxItem = bot.inventory.slots[invIndex]
+  if (!boxItem || !isShulker(boxItem)) return res.send('That slot no longer has a shulker box in it. <a href="/inventory?key=' + esc(SECRET) + '">Back to inventory</a>')
+  let win
+  try {
+    win = await queueVaultOp(() => openByClick(invIndex, 1))
+  } catch (e) {
+    return res.send('Could not open it: ' + esc(e.message) + ' <a href="javascript:history.back()">Back</a>')
+  }
+  const items = readVaultItems(win)
+  const containerSize = win.slots.length - 36
+  await closeVaultWindow(win)
+  const boxCells = range(0, containerSize - 1).map(slot => {
+    const found = items.find(x => x.slot === slot)
+    if (!found) return cell(null)
+    return cell(found.item, `/shulkerbox/take?loc=${encodeURIComponent(loc)}&slot=${slot}&key=${esc(SECRET)}`, 'Take')
+  }).join('')
+  const invCells = [...range(9, 35), ...range(36, 44)].map(idx => {
+    const iit = bot.inventory.slots[idx]
+    if (!iit) return cell(null)
+    if (idx === invIndex) return cell(iit)
+    return cell(iit, `/shulkerbox/put?loc=${encodeURIComponent(loc)}&target=${idx}&key=${esc(SECRET)}`, 'Put')
+  }).join('')
+  res.send(`<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(nameOf(boxItem))}</title>${PAGE_STYLE}</head>
+<body><h2>${esc(nameOf(boxItem))}</h2>
+<p><a class="btn" href="/inventory?key=${esc(SECRET)}">Back to inventory</a></p>
+<h3>Shulker contents (tap to take)</h3>
+<div class="grid" style="grid-template-columns:repeat(9,72px)">${boxCells}</div>
+<h3>Your inventory (tap to put inside)</h3>
+<div class="grid" style="grid-template-columns:repeat(9,72px)">${invCells}</div>
+</body></html>`)
+}))
+
+app.get('/shulkerbox/take', (req, res) => auth(req, res, async () => {
+  const loc = req.query.loc || ''
+  const slot = parseInt(req.query.slot)
+  if (!loc.startsWith('inv:')) return res.send('Invalid location.')
+  const invIndex = parseInt(loc.slice(4))
+  try {
+    await queueVaultOp(async () => {
+      const win = await openByClick(invIndex, 1)
+      try { await bot.clickWindow(slot, 0, 1) } catch (e) {}
+      await sleep(400)
+      await closeVaultWindow(win)
+    })
+  } catch (e) { return res.send('Error: ' + esc(e.message)) }
+  res.redirect(`/shulkerbox?loc=${encodeURIComponent(loc)}&key=${encodeURIComponent(SECRET)}`)
+}))
+
+app.get('/shulkerbox/put', (req, res) => auth(req, res, async () => {
+  const loc = req.query.loc || ''
+  const target = parseInt(req.query.target)
+  if (!loc.startsWith('inv:')) return res.send('Invalid location.')
+  const invIndex = parseInt(loc.slice(4))
+  try {
+    await queueVaultOp(async () => {
+      const win = await openByClick(invIndex, 1)
+      const wslot = playerInvWindowSlot(win, target)
+      if (wslot != null) {
+        try { await bot.clickWindow(wslot, 0, 1) } catch (e) {}
+        await sleep(400)
+      }
+      await closeVaultWindow(win)
+    })
+  } catch (e) { return res.send('Error: ' + esc(e.message)) }
+  res.redirect(`/shulkerbox?loc=${encodeURIComponent(loc)}&key=${encodeURIComponent(SECRET)}`)
 }))
 
 app.listen(process.env.PORT || 3000, () => console.log('Control panel up'))
